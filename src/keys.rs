@@ -22,11 +22,18 @@ pub enum Action {
     FontSmaller,
     FontReset,
     Transfers,
+    SplitRight,
+    SplitDown,
+    SplitGrid,
+    FocusLeft,
+    FocusRight,
+    FocusUp,
+    FocusDown,
     Shortcuts,
 }
 
 impl Action {
-    pub const ALL: [Action; 13] = [
+    pub const ALL: [Action; 20] = [
         Action::NewTab,
         Action::CloseTab,
         Action::Reconnect,
@@ -39,6 +46,13 @@ impl Action {
         Action::FontSmaller,
         Action::FontReset,
         Action::Transfers,
+        Action::SplitRight,
+        Action::SplitDown,
+        Action::SplitGrid,
+        Action::FocusLeft,
+        Action::FocusRight,
+        Action::FocusUp,
+        Action::FocusDown,
         Action::Shortcuts,
     ];
 
@@ -57,6 +71,13 @@ impl Action {
             Action::FontSmaller => "font_smaller",
             Action::FontReset => "font_reset",
             Action::Transfers => "transfers",
+            Action::SplitRight => "split_right",
+            Action::SplitDown => "split_down",
+            Action::SplitGrid => "split_grid",
+            Action::FocusLeft => "focus_left",
+            Action::FocusRight => "focus_right",
+            Action::FocusUp => "focus_up",
+            Action::FocusDown => "focus_down",
             Action::Shortcuts => "shortcuts",
         }
     }
@@ -64,7 +85,7 @@ impl Action {
     pub fn label(self) -> &'static str {
         match self {
             Action::NewTab => "Nova aba do perfil selecionado",
-            Action::CloseTab => "Fechar a aba",
+            Action::CloseTab => "Fechar o terminal (ou a aba)",
             Action::Reconnect => "Reconectar a aba",
             Action::NextTab => "Próxima aba",
             Action::PrevTab => "Aba anterior",
@@ -75,6 +96,13 @@ impl Action {
             Action::FontSmaller => "Diminuir a fonte",
             Action::FontReset => "Fonte no tamanho padrão",
             Action::Transfers => "Mostrar ou esconder as transferências",
+            Action::SplitRight => "Dividir na vertical (novo terminal ao lado)",
+            Action::SplitDown => "Dividir na horizontal (novo terminal embaixo)",
+            Action::SplitGrid => "Dividir em 4",
+            Action::FocusLeft => "Foco no terminal da esquerda",
+            Action::FocusRight => "Foco no terminal da direita",
+            Action::FocusUp => "Foco no terminal de cima",
+            Action::FocusDown => "Foco no terminal de baixo",
             Action::Shortcuts => "Atalhos do teclado",
         }
     }
@@ -85,7 +113,7 @@ impl Action {
         Some(match self {
             Action::NewTab => ctrl_shift(Key::T),
             Action::CloseTab => ctrl_shift(Key::W),
-            Action::Reconnect => ctrl_shift(Key::R),
+            Action::Reconnect => ctrl_shift(Key::K),
             Action::NextTab => ctrl(Key::Tab),
             Action::PrevTab => ctrl_shift(Key::Tab),
             Action::Find => ctrl_shift(Key::F),
@@ -95,6 +123,13 @@ impl Action {
             Action::FontSmaller => ctrl(Key::Minus),
             Action::FontReset => ctrl(Key::Num0),
             Action::Transfers => ctrl_shift(Key::U),
+            Action::SplitRight => ctrl_shift(Key::D),
+            Action::SplitDown => ctrl_shift(Key::H),
+            Action::SplitGrid => ctrl_shift(Key::Q),
+            Action::FocusLeft => ctrl_shift(Key::ArrowLeft),
+            Action::FocusRight => ctrl_shift(Key::ArrowRight),
+            Action::FocusUp => ctrl_shift(Key::ArrowUp),
+            Action::FocusDown => ctrl_shift(Key::ArrowDown),
             Action::Shortcuts => Shortcut::new(false, false, Key::F1),
         })
     }

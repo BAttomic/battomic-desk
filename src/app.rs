@@ -1,6 +1,7 @@
 //! Janela principal: painel lateral (perfis, sessões, skills), abas e terminal.
 
 mod dialogs;
+mod layout;
 mod menu;
 mod sidebar;
 mod tabs;
@@ -21,6 +22,7 @@ use crate::skills::{self, LocalSkill};
 use crate::ssh_config;
 use crate::terminal::{Launch, Palette, Session, TerminalStyle};
 use crate::theme;
+use layout::{Dir, Node, View};
 
 const STATUS_EVERY: Duration = Duration::from_secs(30);
 const PROBE_MAX_AGE: Duration = Duration::from_secs(60);
@@ -28,6 +30,13 @@ const RESCAN_EVERY: Duration = Duration::from_secs(5);
 /// Uma sessão que ficou de pé por mais que isso estava conectada de verdade:
 /// se cair com erro de rede, o app tenta reconectar sozinho.
 const ALIVE_FOR_RETRY: Duration = Duration::from_secs(10);
+/// Linhas guardadas de cada terminal que não sobrevive ao fechar o app.
+const HISTORY_LINES: usize = 5000;
+
+/// Pasta com o texto salvo dos terminais que não sobrevivem ao fechar o app.
+fn history_dir() -> PathBuf {
+    crate::config::app_dir().join("historico")
+}
 
 #[derive(Clone, Debug, Default)]
 pub enum Reach {
@@ -83,9 +92,26 @@ pub enum SessionChoice {
 pub struct OpenRequest {
     pub profile: String,
     pub session: SessionChoice,
-    /// Aba que recebe a conexão (reconectar ou aba restaurada).
+    /// Terminal que recebe a conexão (reconectar ou aba restaurada).
     pub tab: Option<u64>,
     pub confirmed: bool,
+    /// Onde o terminal novo aparece.
+    pub place: Place,
+}
+
+/// Onde um terminal novo aparece: numa aba própria ou dividindo a aba atual.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    NewTab,
+    /// Ao lado (ou embaixo) do terminal `beside`.
+    Split {
+        beside: u64,
+        side_by_side: bool,
+    },
+    /// Divide o terminal `beside` em quatro.
+    Grid {
+        beside: u64,
+    },
 }
 
 enum TabState {
@@ -103,7 +129,7 @@ struct PendingLaunch {
     blocked: Vec<String>,
 }
 
-struct Tab {
+pub(super) struct Tab {
     id: u64,
     /// Nome do perfil que a aba abriu.
     profile: String,
@@ -118,6 +144,10 @@ struct Tab {
     attention: bool,
     retry_at: Option<Instant>,
     retries: u32,
+    /// Restaurado da última execução: conecta sozinho quando a aba dele aparecer.
+    autoconnect: bool,
+    /// Texto da sessão anterior, mostrado quando o terminal abrir de novo.
+    history: Option<String>,
 }
 
 impl Tab {
@@ -140,6 +170,8 @@ impl Tab {
             attention: false,
             retry_at: None,
             retries: 0,
+            autoconnect: false,
+            history: None,
         }
     }
 
@@ -187,6 +219,11 @@ enum JobResult {
     RequestFinished {
         result: Result<(), String>,
     },
+    Listed {
+        pane: usize,
+        host: String,
+        result: Result<(String, Vec<crate::transfer::Entry>), String>,
+    },
 }
 
 enum Dialog {
@@ -221,8 +258,15 @@ pub struct App {
     collapsed: BTreeSet<String>,
     profile_filter: String,
     transfers: transfers::Transfers,
+    /// Todos os terminais abertos, de todas as abas.
     tabs: Vec<Tab>,
+    /// Terminal com o foco (índice em `tabs`).
     active: usize,
+    /// As abas: o layout de terminais de cada uma.
+    views: Vec<View>,
+    active_view: usize,
+    /// Aba sendo renomeada: (id da aba, texto, pedir o foco).
+    renaming: Option<(u64, String, bool)>,
     next_id: u64,
     palette: Palette,
     style: TerminalStyle,
@@ -314,9 +358,12 @@ impl App {
             show_hidden: saved.show_hidden,
             collapsed: saved.collapsed.iter().cloned().collect(),
             profile_filter: String::new(),
-            transfers: transfers::Transfers::new(saved.show_transfers),
+            transfers: transfers::Transfers::load(),
             tabs: Vec::new(),
             active: 0,
+            views: Vec::new(),
+            active_view: 0,
+            renaming: None,
             next_id: 1,
             palette: Palette::default(),
             style: TerminalStyle::default(),
@@ -348,7 +395,7 @@ impl App {
         for tab in &saved.tabs {
             app.restore_tab(tab);
         }
-        app.active = saved.active.min(app.tabs.len().saturating_sub(1));
+        app.restore_views(&saved);
         app.saved = saved;
         if let Some(problem) = settings_error.or_else(|| key_warnings.into_iter().next()) {
             app.notify(problem, true);
@@ -411,6 +458,7 @@ impl App {
                             session: SessionChoice::Auto,
                             tab: None,
                             confirmed: false,
+                            place: Place::NewTab,
                         },
                         reason: "Este perfil está marcado para pedir confirmação antes de abrir."
                             .into(),
@@ -419,8 +467,9 @@ impl App {
             }
             Ok("busca") => {
                 self.tabs.clear();
+                self.views.clear();
                 if let Some(local) = self.store.profiles.iter().find(|p| p.local).cloned() {
-                    self.open_now(&local, &SessionChoice::Auto, None);
+                    self.open_now(&local, &SessionChoice::Auto, None, Place::NewTab);
                 }
                 if let Some(s) = self.tabs.last_mut().and_then(Tab::live_mut) {
                     s.view.search.query = "PS".into();
@@ -429,7 +478,10 @@ impl App {
                     s.view.search.update_query(&mut term.lock());
                 }
             }
-            Ok("vazio") => self.tabs.clear(),
+            Ok("vazio") => {
+                self.tabs.clear();
+                self.views.clear();
+            }
             Ok("ajuda") => self.help = Some(dialogs::Help::new(dialogs::HelpPage::Shortcuts)),
             Ok("importar") => self.importer = Some(dialogs::Importer::new(None)),
             _ => {}
@@ -494,7 +546,203 @@ impl App {
             color,
         );
         tab.state = state;
+        tab.autoconnect = true;
+        tab.history = saved
+            .history
+            .as_deref()
+            .filter(|name| !name.contains(['/', '\\']))
+            .and_then(|name| std::fs::read_to_string(history_dir().join(name)).ok())
+            .filter(|text| !text.trim().is_empty());
         self.tabs.push(tab);
+    }
+
+    /// Remonta as abas (e as divisões) da última execução. Terminal que não estiver em
+    /// nenhum layout gravado vira uma aba sozinho.
+    fn restore_views(&mut self, saved: &SavedState) {
+        let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        let mut used = HashSet::new();
+        for (n, text) in saved.layouts.iter().enumerate() {
+            let name = saved
+                .tab_names
+                .get(n)
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty());
+            if text == "transferencias" {
+                if !self.views.iter().any(|v| v.transfers) {
+                    let id = self.new_id();
+                    self.views.push(View {
+                        id,
+                        root: Node::Leaf(0),
+                        focus: 0,
+                        transfers: true,
+                        name: None,
+                    });
+                }
+                continue;
+            }
+            let Some(root) = Node::decode(text, &|i| ids.get(i).copied()) else {
+                continue;
+            };
+            let leaves = root.leaves();
+            if leaves.iter().any(|id| !used.insert(*id)) {
+                continue;
+            }
+            let id = self.new_id();
+            self.views.push(View {
+                id,
+                root,
+                focus: leaves[0],
+                transfers: false,
+                name,
+            });
+        }
+        for pane in ids.iter().filter(|id| !used.contains(*id)) {
+            let id = self.new_id();
+            self.views.push(View {
+                id,
+                root: Node::Leaf(*pane),
+                focus: *pane,
+                transfers: false,
+                name: None,
+            });
+        }
+        self.active_view = saved.active_view.min(self.views.len().saturating_sub(1));
+        if let Some(focused) = ids.get(saved.active).copied()
+            && let Some(view) = self.views.get_mut(self.active_view)
+            && view.root.contains(focused)
+        {
+            view.focus = focused;
+        }
+        self.sync_active();
+    }
+
+    // ---- Abas e divisões ----
+
+    /// Aba que contém o terminal.
+    fn view_of(&self, pane: u64) -> Option<usize> {
+        self.views.iter().position(|v| v.root.contains(pane))
+    }
+
+    /// Recalcula o terminal com foco a partir da aba ativa (depois de fechar algo).
+    fn sync_active(&mut self) {
+        if self.views.is_empty() {
+            self.active = 0;
+            self.active_view = 0;
+            return;
+        }
+        self.active_view = self.active_view.min(self.views.len() - 1);
+        let view = &self.views[self.active_view];
+        self.active = if view.transfers {
+            self.tabs.len()
+        } else {
+            self.tab_index(view.focus).unwrap_or(0)
+        };
+    }
+
+    /// Põe um terminal recém-criado no lugar pedido.
+    fn place_pane(&mut self, pane: u64, place: Place) {
+        if let Place::Split {
+            beside,
+            side_by_side,
+        } = place
+            && let Some(v) = self.view_of(beside)
+            && self.views[v].root.split(beside, pane, side_by_side)
+        {
+            self.views[v].root.equalize();
+            return;
+        }
+        let id = self.new_id();
+        self.views.push(View {
+            id,
+            root: Node::Leaf(pane),
+            focus: pane,
+            transfers: false,
+            name: None,
+        });
+    }
+
+    /// Divide o terminal com foco, abrindo o perfil selecionado (ou o mesmo do terminal).
+    fn split(&mut self, place_for: impl FnOnce(u64) -> Place) {
+        let Some(current) = self.tabs.get(self.active) else {
+            self.open_selected();
+            return;
+        };
+        let beside = current.id;
+        let profile = self
+            .selected
+            .clone()
+            .filter(|n| self.store.get(n).is_some())
+            .unwrap_or_else(|| current.profile.clone());
+        self.request_open(OpenRequest {
+            profile,
+            session: SessionChoice::Auto,
+            tab: None,
+            confirmed: false,
+            place: place_for(beside),
+        });
+    }
+
+    /// Passa o foco para o terminal vizinho na direção dada, dentro da aba.
+    fn move_focus(&mut self, dir: Dir) {
+        let Some(view) = self.views.get(self.active_view) else {
+            return;
+        };
+        if let Some(next) = view.root.neighbor(view.focus, dir)
+            && let Some(idx) = self.tab_index(next)
+        {
+            self.activate(idx);
+        }
+    }
+
+    /// Fecha uma aba inteira, com todos os terminais dela.
+    fn close_view(&mut self, v: usize) {
+        let Some(view) = self.views.get(v) else {
+            return;
+        };
+        for pane in view.root.leaves() {
+            if let Some(idx) = self.tab_index(pane) {
+                self.close_tab(idx);
+            }
+        }
+    }
+
+    /// Conecta um terminal restaurado sem tirar o foco de onde está.
+    fn connect(&mut self, idx: usize) {
+        let tab = &mut self.tabs[idx];
+        tab.autoconnect = false;
+        if matches!(tab.state, TabState::Pending) {
+            let request = OpenRequest {
+                profile: tab.profile.clone(),
+                session: tab
+                    .session
+                    .clone()
+                    .map_or(SessionChoice::Auto, SessionChoice::Existing),
+                tab: Some(tab.id),
+                confirmed: false,
+                place: Place::NewTab,
+            };
+            self.request_open(request);
+        }
+    }
+
+    /// Terminais restaurados da aba à vista conectam um de cada vez (um pedido de
+    /// confirmação por vez).
+    fn autoconnect_visible(&mut self) {
+        if self.modal_open() {
+            return;
+        }
+        let Some(view) = self.views.get(self.active_view) else {
+            return;
+        };
+        let next = view
+            .root
+            .leaves()
+            .into_iter()
+            .filter_map(|id| self.tab_index(id))
+            .find(|&i| self.tabs[i].autoconnect);
+        if let Some(idx) = next {
+            self.connect(idx);
+        }
     }
 
     // ---- Abrir sessões ----
@@ -533,7 +781,25 @@ impl App {
             self.dialog = Some(Dialog::ConfirmOpen { request, reason });
             return;
         }
-        self.open_now(&profile, &request.session, request.tab);
+        match request.place {
+            // Dividir em 4: três terminais novos, com uma confirmação só.
+            Place::Grid { beside } => {
+                let split = |beside, side_by_side| Place::Split {
+                    beside,
+                    side_by_side,
+                };
+                self.open_now(&profile, &SessionChoice::Auto, None, split(beside, true));
+                let right = self.tabs.last().map(|t| t.id);
+                self.open_now(&profile, &SessionChoice::Auto, None, split(beside, false));
+                if let Some(right) = right {
+                    self.open_now(&profile, &SessionChoice::Auto, None, split(right, false));
+                }
+                if let Some(idx) = self.tab_index(beside) {
+                    self.activate(idx);
+                }
+            }
+            place => self.open_now(&profile, &request.session, request.tab, place),
+        }
     }
 
     fn session_name(&self, profile: &Profile, choice: &SessionChoice) -> String {
@@ -565,7 +831,13 @@ impl App {
             .is_some_and(|p| p.sessions.iter().any(|s| s.name == session))
     }
 
-    fn open_now(&mut self, profile: &Profile, choice: &SessionChoice, tab: Option<u64>) {
+    fn open_now(
+        &mut self,
+        profile: &Profile,
+        choice: &SessionChoice,
+        tab: Option<u64>,
+        place: Place,
+    ) {
         let session = profile
             .is_persistent()
             .then(|| self.session_name(profile, choice));
@@ -585,10 +857,11 @@ impl App {
                 let id = self.new_id();
                 let tab = Tab::new(id, profile.name.clone(), session.clone(), title, color);
                 self.tabs.push(tab);
+                self.place_pane(id, place);
                 self.tabs.len() - 1
             }
         };
-        self.active = idx;
+        self.activate_quiet(idx);
 
         let choice = self.choice(profile).clone();
         let is_claude = profile.claude.is_some();
@@ -653,6 +926,7 @@ impl App {
         let launch = if profile.local {
             local_cwd(profile).map(|cwd| Launch {
                 cwd,
+                args: crate::transfer::powershell_args(),
                 ..Launch::powershell()
             })
         } else {
@@ -669,7 +943,18 @@ impl App {
         tab.state = match launch.and_then(|l| {
             Session::spawn(&ctx, l).map_err(|e| format!("Não foi possível abrir o terminal: {e}"))
         }) {
-            Ok(session) => TabState::Live(Box::new(session)),
+            Ok(session) => {
+                // Conteúdo salvo quando o app fechou: aparece antes do terminal novo.
+                if let Some(text) = tab.history.take() {
+                    let mut bytes = text.replace('\n', "\r\n").into_bytes();
+                    bytes.extend_from_slice(
+                        "\r\n\x1b[2m── sessão anterior, salva quando o app fechou ──\x1b[0m\r\n"
+                            .as_bytes(),
+                    );
+                    session.feed(&bytes);
+                }
+                TabState::Live(Box::new(session))
+            }
             Err(e) => TabState::Failed(e),
         };
     }
@@ -695,6 +980,7 @@ impl App {
                 session: SessionChoice::Auto,
                 tab: None,
                 confirmed: false,
+                place: Place::NewTab,
             }),
             None => self.notify("Escolha um perfil no painel à esquerda.", true),
         }
@@ -717,33 +1003,35 @@ impl App {
                 .map_or(SessionChoice::Auto, SessionChoice::Existing),
             tab: Some(tab.id),
             confirmed: true,
+            place: Place::NewTab,
         };
         self.request_open(request);
     }
 
-    /// Ativa uma aba. Abas restauradas conectam ao serem abertas (pedindo confirmação se preciso).
-    fn activate(&mut self, idx: usize) {
-        if idx >= self.tabs.len() {
+    /// Dá o foco a um terminal (e mostra a aba dele), sem conectar nada.
+    fn activate_quiet(&mut self, idx: usize) {
+        let Some(tab) = self.tabs.get_mut(idx) else {
             return;
-        }
+        };
         self.active = idx;
-        let tab = &mut self.tabs[idx];
         tab.attention = false;
         if let Some(s) = tab.live_mut() {
             s.view.want_focus = true;
         }
-        if matches!(tab.state, TabState::Pending) {
-            let request = OpenRequest {
-                profile: tab.profile.clone(),
-                session: tab
-                    .session
-                    .clone()
-                    .map_or(SessionChoice::Auto, SessionChoice::Existing),
-                tab: Some(tab.id),
-                confirmed: false,
-            };
-            self.request_open(request);
+        let id = tab.id;
+        if let Some(v) = self.view_of(id) {
+            self.active_view = v;
+            self.views[v].focus = id;
         }
+    }
+
+    /// Ativa um terminal. Os restaurados conectam ao aparecer (pedindo confirmação se preciso).
+    fn activate(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        self.activate_quiet(idx);
+        self.connect(idx);
     }
 
     fn close_tab(&mut self, idx: usize) {
@@ -756,9 +1044,26 @@ impl App {
         {
             self.host_rt(&host).probe_due = Some(Instant::now() + Duration::from_secs(1));
         }
-        if self.active > idx || self.active >= self.tabs.len() {
-            self.active = self.active.saturating_sub(1);
+        if let Some(v) = self.view_of(tab.id) {
+            let root = std::mem::replace(&mut self.views[v].root, Node::Leaf(0));
+            match root.remove(tab.id) {
+                Some(root) => {
+                    let view = &mut self.views[v];
+                    if view.focus == tab.id {
+                        view.focus = root.leaves()[0];
+                    }
+                    view.root = root;
+                    view.root.equalize();
+                }
+                None => {
+                    self.views.remove(v);
+                    if v < self.active_view {
+                        self.active_view -= 1;
+                    }
+                }
+            }
         }
+        self.sync_active();
         if let Some(s) = self.tabs.get_mut(self.active).and_then(Tab::live_mut) {
             s.view.want_focus = true;
         }
@@ -875,6 +1180,7 @@ impl App {
                 }
                 JobResult::Inspected { id, key, result } => self.inspected(id, key, result),
                 JobResult::Transferred { id, result } => self.transferred(id, result),
+                JobResult::Listed { pane, host, result } => self.listed(pane, host, result),
                 JobResult::RequestFinished { result } => {
                     if let Err(e) = result {
                         self.notify(
@@ -960,13 +1266,32 @@ impl App {
     }
 
     fn save_state(&mut self) {
+        let index = |id: u64| self.tabs.iter().position(|t| t.id == id);
+        let saved_views: Vec<(String, String)> = self
+            .views
+            .iter()
+            .filter_map(|v| {
+                let layout = if v.transfers {
+                    Some("transferencias".to_owned())
+                } else {
+                    v.root.encode(&index)
+                };
+                layout.map(|l| (l, v.name.clone().unwrap_or_default()))
+            })
+            .collect();
         let mut state = SavedState {
             active: self.active,
+            active_view: self.active_view,
+            layouts: saved_views.iter().map(|(l, _)| l.clone()).collect(),
+            tab_names: if saved_views.iter().any(|(_, n)| !n.is_empty()) {
+                saved_views.iter().map(|(_, n)| n.clone()).collect()
+            } else {
+                Vec::new()
+            },
             font_size: Some(self.style.font_size),
             selected: self.selected.clone(),
             hide_sidebar: !self.show_sidebar,
             show_hidden: self.show_hidden,
-            show_transfers: self.transfers.show,
             collapsed: self.collapsed.iter().cloned().collect(),
             tabs: Vec::new(),
         };
@@ -974,6 +1299,7 @@ impl App {
             state.tabs.push(SavedTab {
                 profile: tab.profile.clone(),
                 session: tab.session.clone(),
+                history: None,
             });
         }
         if state != self.saved {
@@ -1041,16 +1367,31 @@ impl App {
                 }
             }
             A::NextTab | A::PrevTab => {
-                let n = self.tabs.len();
+                let n = self.views.len();
                 if n > 0 {
-                    let idx = if action == A::NextTab {
-                        (self.active + 1) % n
+                    let v = if action == A::NextTab {
+                        (self.active_view + 1) % n
                     } else {
-                        (self.active + n - 1) % n
+                        (self.active_view + n - 1) % n
                     };
-                    self.activate(idx);
+                    if let Some(idx) = self.tab_index(self.views[v].focus) {
+                        self.activate(idx);
+                    }
                 }
             }
+            A::SplitRight => self.split(|beside| Place::Split {
+                beside,
+                side_by_side: true,
+            }),
+            A::SplitDown => self.split(|beside| Place::Split {
+                beside,
+                side_by_side: false,
+            }),
+            A::SplitGrid => self.split(|beside| Place::Grid { beside }),
+            A::FocusLeft => self.move_focus(Dir::Left),
+            A::FocusRight => self.move_focus(Dir::Right),
+            A::FocusUp => self.move_focus(Dir::Up),
+            A::FocusDown => self.move_focus(Dir::Down),
             A::Find => {
                 if let Some(s) = self.tabs.get_mut(self.active).and_then(Tab::live_mut) {
                     s.view.search.show();
@@ -1065,7 +1406,7 @@ impl App {
             A::FontBigger => self.style.font_size = (self.style.font_size + 1.0).min(28.0),
             A::FontSmaller => self.style.font_size = (self.style.font_size - 1.0).max(9.0),
             A::FontReset => self.style.font_size = TerminalStyle::default().font_size,
-            A::Transfers => self.transfers.show = !self.transfers.show,
+            A::Transfers => self.open_transfers(),
             A::Shortcuts => self.help = Some(dialogs::Help::new(dialogs::HelpPage::Shortcuts)),
         }
     }
@@ -1078,10 +1419,45 @@ impl App {
         }
     }
 
+    /// Ao fechar o app: guarda o texto dos terminais que não sobrevivem (o local e os shells
+    /// sem tmux) e grava as abas apontando para ele. Os do tmux continuam no servidor.
+    fn save_on_exit(&mut self) {
+        let dir = history_dir();
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut names: Vec<Option<String>> = Vec::new();
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let text = match (&tab.state, &tab.session) {
+                (TabState::Live(s), None) => Some(s.text(HISTORY_LINES)),
+                (TabState::Pending, None) => tab.history.clone(),
+                _ => None,
+            };
+            let name = text.filter(|t| !t.trim().is_empty()).and_then(|text| {
+                let name = format!("{i}.txt");
+                std::fs::create_dir_all(&dir).ok()?;
+                std::fs::write(dir.join(&name), text).ok()?;
+                Some(name)
+            });
+            names.push(name);
+        }
+        self.saved = SavedState::default();
+        self.save_state();
+        let mut state = self.saved.clone();
+        for (tab, name) in state.tabs.iter_mut().zip(names) {
+            tab.history = name;
+        }
+        let _ = state.save();
+    }
+
     fn update_window_title(&mut self) {
-        let title = match self.tabs.get(self.active) {
-            Some(tab) => format!("{} — B_Attomic Desk", tab.title),
-            None => "B_Attomic Desk".to_owned(),
+        let name = self
+            .views
+            .get(self.active_view)
+            .and_then(|v| v.name.clone());
+        let title = match (name, self.tabs.get(self.active)) {
+            (Some(name), Some(tab)) => format!("{name} · {} — B_Attomic Desk", tab.title),
+            (Some(name), None) => format!("{name} — B_Attomic Desk"),
+            (None, Some(tab)) => format!("{} — B_Attomic Desk", tab.title),
+            (None, None) => "B_Attomic Desk".to_owned(),
         };
         if title != self.window_title {
             self.ctx
@@ -1092,17 +1468,27 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.save_on_exit();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = self.ctx.clone();
         let window_focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         let mut flash = false;
-        for (i, tab) in self.tabs.iter_mut().enumerate() {
+        let visible: Vec<u64> = self
+            .views
+            .get(self.active_view)
+            .map(|v| v.root.leaves())
+            .unwrap_or_default();
+        for tab in &mut self.tabs {
+            let id = tab.id;
             let Some(s) = tab.live_mut() else {
                 continue;
             };
             s.pump(&ctx, &self.palette);
             if std::mem::take(&mut s.bell) {
-                if i != self.active {
+                if !visible.contains(&id) {
                     tab.attention = true;
                 }
                 flash |= !window_focused;
@@ -1119,6 +1505,7 @@ impl eframe::App for App {
         self.handle_jobs();
         self.watch_outboxes();
         self.take_dropped_files(&ctx);
+        self.poll_local_outbox();
         self.status_round();
         self.rescan_local();
         self.auto_reconnect();
@@ -1140,6 +1527,7 @@ impl eframe::App for App {
             self.first_frame = false;
             self.activate(self.active);
         }
+        self.autoconnect_visible();
         if !self.modal_open() {
             self.handle_shortcuts();
         }
@@ -1149,9 +1537,6 @@ impl eframe::App for App {
             self.sidebar(ui);
         }
         self.tab_bar(ui);
-        if self.transfers.show {
-            self.transfers_drawer(ui);
-        }
         self.central(ui);
         self.dialogs(ui);
         self.drop_overlay(&ctx);

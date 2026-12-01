@@ -53,6 +53,7 @@ fn open(profile: &str, session: SessionChoice) -> Action {
         session,
         tab: None,
         confirmed: false,
+        place: super::Place::NewTab,
     })
 }
 
@@ -84,7 +85,7 @@ fn claude_summary(profile: &Profile) -> String {
                 format!("Claude Code · {}", parts.join(" · "))
             }
         }
-        None if profile.persistent => "Shell em sessão persistente (tmux)".into(),
+        None if profile.is_persistent() => "Shell em sessão persistente (tmux)".into(),
         None => "Shell".into(),
     }
 }
@@ -235,7 +236,7 @@ impl App {
                 }
             }
             Action::ShowHidden => {
-                self.show_hidden = true;
+                self.show_hidden = !self.show_hidden;
                 self.next_status = std::time::Instant::now();
             }
         }
@@ -301,7 +302,7 @@ impl App {
 
         let filter = self.profile_filter.trim().to_lowercase();
         let profiles = &self.store.profiles;
-        let visible = |p: &&Profile| !p.hidden || self.show_hidden;
+        let visible = |p: &&Profile| !p.hidden;
         ui.spacing_mut().item_spacing.y = 2.0;
 
         if !filter.is_empty() {
@@ -344,19 +345,53 @@ impl App {
                     }
                 }
             }
-            let hidden = profiles.iter().filter(|p| p.hidden).count();
-            if hidden > 0 && !self.show_hidden {
-                ui.add_space(4.0);
-                let text = if hidden == 1 {
-                    "1 perfil oculto · mostrar".to_owned()
+            let hidden: Vec<&Profile> = profiles.iter().filter(|p| p.hidden).collect();
+            if !hidden.is_empty() {
+                // Divisória: ──── ocultos (N) ──── 👁. Clicar mostra ou esconde a lista abaixo.
+                ui.add_space(8.0);
+                let (rect, response) = widgets::list_row(ui, false, 22.0);
+                let painter = ui.painter();
+                let label = format!("ocultos ({})", hidden.len());
+                let galley = painter.layout_no_wrap(label, theme::ui_mono(11.0), theme::TEXT_MUTED);
+                let eye = Rect::from_center_size(
+                    pos2(rect.max.x - 14.0, rect.center().y),
+                    vec2(14.0, 14.0),
+                );
+                let text_pos = pos2(
+                    rect.center().x - galley.size().x / 2.0 - 10.0,
+                    rect.center().y - galley.size().y / 2.0,
+                );
+                let line = egui::Stroke::new(1.0, theme::BORDER_LIGHT);
+                painter.hline(rect.min.x + 4.0..=text_pos.x - 8.0, rect.center().y, line);
+                painter.hline(
+                    text_pos.x + galley.size().x + 8.0..=eye.min.x - 8.0,
+                    rect.center().y,
+                    line,
+                );
+                painter.galley(text_pos, galley, theme::TEXT_MUTED);
+                let icon = if self.show_hidden {
+                    Icon::EyeOff
                 } else {
-                    format!("{hidden} perfis ocultos · mostrar")
+                    Icon::Eye
                 };
-                if ui
-                    .link(RichText::new(text).small().color(theme::TEXT_MUTED))
-                    .clicked()
-                {
+                let color = if response.hovered() {
+                    theme::TEXT_STRONG
+                } else {
+                    theme::TEXT_MUTED
+                };
+                widgets::paint_icon(painter, eye, icon, color);
+                let hint = if self.show_hidden {
+                    "Esconder os perfis ocultos"
+                } else {
+                    "Mostrar os perfis ocultos (continuam salvos no arquivo)"
+                };
+                if response.on_hover_text(hint).clicked() {
                     actions.push(Action::ShowHidden);
+                }
+                if self.show_hidden {
+                    for p in hidden {
+                        self.profile_row(ui, p, 0.0, actions);
+                    }
                 }
             }
         }
@@ -606,7 +641,7 @@ impl App {
                 "Abrir terminal"
             } else if p.claude.is_some() {
                 "Abrir Claude"
-            } else if p.persistent {
+            } else if p.is_persistent() {
                 "Nova sessão"
             } else {
                 "Abrir shell"

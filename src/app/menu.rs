@@ -66,7 +66,10 @@ impl App {
         let hidden = self.store.profiles.iter().filter(|p| p.hidden).count();
         let fullscreen = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let pending = self.transfers.pending();
-        let show_transfers = self.transfers.show;
+        let show_transfers = self
+            .views
+            .get(self.active_view)
+            .is_some_and(|v| v.transfers);
 
         let panel = egui::Panel::top("menu")
             .frame(
@@ -110,13 +113,39 @@ impl App {
                                 item(ui, enabled, None, label, keys.text(action))
                                     .then_some(MenuAction::Run(action))
                             };
+                        let split = self
+                            .views
+                            .get(self.active_view)
+                            .is_some_and(|v| v.root.leaves().len() > 1);
                         let picked = [
                             run(ui, true, "Nova aba", Action::NewTab),
-                            run(ui, has_tabs, "Fechar aba", Action::CloseTab),
+                            run(ui, has_tabs, "Fechar terminal", Action::CloseTab),
                             run(ui, can_reconnect, "Reconectar", Action::Reconnect),
                         ];
                         ui.separator();
-                        let more = self.tabs.len() > 1;
+                        let picked_split = [
+                            run(
+                                ui,
+                                has_tabs,
+                                "Dividir na vertical (lado a lado)",
+                                Action::SplitRight,
+                            ),
+                            run(
+                                ui,
+                                has_tabs,
+                                "Dividir na horizontal (empilhado)",
+                                Action::SplitDown,
+                            ),
+                            run(ui, has_tabs, "Dividir em 4", Action::SplitGrid),
+                        ];
+                        let focus = [
+                            run(ui, split, "Foco à esquerda", Action::FocusLeft),
+                            run(ui, split, "Foco à direita", Action::FocusRight),
+                            run(ui, split, "Foco acima", Action::FocusUp),
+                            run(ui, split, "Foco abaixo", Action::FocusDown),
+                        ];
+                        ui.separator();
+                        let more = self.views.len() > 1;
                         let picked2 = [
                             run(ui, more, "Próxima aba", Action::NextTab),
                             run(ui, more, "Aba anterior", Action::PrevTab),
@@ -125,6 +154,8 @@ impl App {
                         let find = run(ui, live, "Buscar no terminal", Action::Find);
                         if let Some(a) = picked
                             .into_iter()
+                            .chain(picked_split)
+                            .chain(focus)
                             .chain(picked2)
                             .chain([find])
                             .flatten()

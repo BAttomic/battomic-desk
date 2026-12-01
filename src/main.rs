@@ -27,7 +27,6 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    config::migrate_old_dir();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("B_Attomic Desk")

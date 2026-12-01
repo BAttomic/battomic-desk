@@ -1,6 +1,6 @@
 ﻿# Compila o B_Attomic Desk e instala para o seu usuário (sem precisar de administrador):
 #   - executável em %LOCALAPPDATA%\Programs\B_Attomic Desk\battomic-desk.exe
-#   - atalhos na Área de Trabalho e no Menu Iniciar, com o ícone do átomo
+#   - atalhos na Área de Trabalho e no Menu Iniciar (o ícone do átomo vem do próprio .exe)
 #
 # Uso (na pasta do repositório):  powershell -ExecutionPolicy Bypass -File scripts\instalar.ps1
 # Rode de novo para atualizar. Feche o app antes, senão o executável fica em uso.
@@ -24,9 +24,6 @@ if (Get-Process -Name 'battomic-desk' -ErrorAction SilentlyContinue) {
 }
 Copy-Item (Join-Path $repo 'target\release\battomic-desk.exe') $exe -Force
 
-$ico = Join-Path $dest 'battomic-desk.ico'
-& $exe --write-icon $ico
-if ($LASTEXITCODE -ne 0) { throw 'Não foi possível gravar o ícone.' }
 
 $shell = New-Object -ComObject WScript.Shell
 $places = @(
@@ -37,7 +34,7 @@ foreach ($dir in $places) {
     $link = $shell.CreateShortcut((Join-Path $dir "$name.lnk"))
     $link.TargetPath = $exe
     $link.WorkingDirectory = $dest
-    $link.IconLocation = "$ico,0"
+    $link.IconLocation = "$exe,0"
     $link.Description = 'Terminais SSH e sessões do Claude Code para as suas VPS'
     $link.Save()
 }

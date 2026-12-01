@@ -12,6 +12,9 @@ pub enum Icon {
     ChevronUp,
     ChevronDown,
     ChevronRight,
+    Menu,
+    Eye,
+    EyeOff,
     Plus,
     Refresh,
 }
@@ -43,6 +46,34 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 c + vec2(-dx, r * 0.9),
             ];
             painter.add(Shape::line(pts, stroke));
+        }
+        Icon::Menu => {
+            // As três linhas clássicas (☰).
+            for dy in [-0.7, 0.0, 0.7] {
+                let y = c.y + dy * r;
+                painter.line_segment([egui::pos2(c.x - r, y), egui::pos2(c.x + r, y)], stroke);
+            }
+        }
+        Icon::Eye | Icon::EyeOff => {
+            // Contorno do olho (duas curvas) e a pupila.
+            let w = r;
+            let h = r * 0.55;
+            let curve = |sign: f32| -> Vec<egui::Pos2> {
+                (0..=16)
+                    .map(|i| {
+                        let t = i as f32 / 16.0;
+                        let x = -w + 2.0 * w * t;
+                        let y = sign * h * (1.0 - (x / w).powi(2));
+                        c + vec2(x, y)
+                    })
+                    .collect()
+            };
+            painter.add(Shape::line(curve(-1.0), stroke));
+            painter.add(Shape::line(curve(1.0), stroke));
+            painter.circle_stroke(c, r * 0.28, stroke);
+            if icon == Icon::EyeOff {
+                painter.line_segment([c + vec2(-r, r), c + vec2(r, -r)], stroke);
+            }
         }
         Icon::Plus => {
             painter.line_segment([c + vec2(-r, 0.0), c + vec2(r, 0.0)], stroke);

@@ -163,6 +163,36 @@ impl Session {
         let _ = self.sender.send(Msg::Input(bytes.into()));
     }
 
+    /// Mostra texto no terminal como se o programa o tivesse escrito (não vai para o
+    /// programa). Usado para devolver o conteúdo salvo da sessão anterior.
+    pub fn feed(&self, bytes: &[u8]) {
+        let mut parser: alacritty_terminal::vte::ansi::Processor =
+            alacritty_terminal::vte::ansi::Processor::new();
+        parser.advance(&mut *self.term.lock(), bytes);
+    }
+
+    /// Texto do histórico e da tela, sem cores, com no máximo `max_lines` linhas (as últimas).
+    pub fn text(&self, max_lines: usize) -> String {
+        use alacritty_terminal::index::{Column, Line, Point};
+        let term = self.term.lock();
+        let history = term.grid().history_size() as i32;
+        let (rows, cols) = (term.screen_lines() as i32, term.columns());
+        if cols == 0 || rows == 0 {
+            return String::new();
+        }
+        let text = term.bounds_to_string(
+            Point::new(Line(-history), Column(0)),
+            Point::new(Line(rows - 1), Column(cols - 1)),
+        );
+        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+        let end = lines
+            .iter()
+            .rposition(|l| !l.is_empty())
+            .map_or(0, |i| i + 1);
+        let start = end.saturating_sub(max_lines);
+        lines[start..end].join("\n")
+    }
+
     pub fn resize(&mut self, cols: usize, rows: usize, cell_w: f32, cell_h: f32) {
         let size = GridSize {
             cols: cols.max(2),
@@ -268,5 +298,14 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+
+        // Conteúdo devolvido da sessão anterior aparece e é lido de volta.
+        session.feed("linha antiga 1\r\nlinha antiga 2\r\n".as_bytes());
+        let text = session.text(1000);
+        assert!(
+            text.contains("linha antiga 1") && text.contains("linha antiga 2"),
+            "{text}"
+        );
+        assert_eq!(session.text(1).lines().count(), 1);
     }
 }

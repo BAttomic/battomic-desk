@@ -58,7 +58,7 @@ impl Editor {
                 .unwrap_or(theme::ACCENT),
             confirm: p.confirm,
             hidden: p.hidden,
-            persistent: p.persistent,
+            persistent: p.persistent != Some(false),
             is_claude: p.claude.is_some(),
             instructions: claude.instructions.clone().unwrap_or_default(),
             claude,
@@ -107,7 +107,7 @@ impl Editor {
             color: Some(theme::color_hex(self.color)),
             confirm: !local && self.confirm,
             hidden: self.hidden,
-            persistent: !local && self.persistent,
+            persistent: (!local && !self.persistent && !self.is_claude).then_some(false),
             claude: (!local && self.is_claude).then(|| ClaudeOpts {
                 instructions: trimmed(&self.instructions),
                 ..self.claude.clone()
@@ -270,7 +270,7 @@ const TERMINAL_KEYS: [(&str, &str); 10] = [
     ("Botão do meio na aba", "Fecha a aba"),
 ];
 
-const GUIDE: [(&str, &str); 8] = [
+const GUIDE: [(&str, &str); 9] = [
     (
         "Perfis",
         "Cada perfil é um jeito de abrir um terminal: num servidor (um alias do seu \
@@ -290,7 +290,7 @@ const GUIDE: [(&str, &str); 8] = [
     ),
     (
         "Sessões persistentes",
-        "Perfis do Claude (ou marcados como persistentes) rodam num tmux invisível no servidor. \
+        "Os terminais de servidor rodam num tmux invisível (a não ser que o perfil desligue). \
          Se a conexão cair, o app reconecta sozinho. Fechar a aba não encerra a sessão: ela \
          fica no painel para você voltar. Para encerrar de vez, use o botão direito na sessão.",
     ),
@@ -300,11 +300,24 @@ const GUIDE: [(&str, &str); 8] = [
          marcadas no painel vão só para a próxima sessão, e as do servidor podem ser desligadas.",
     ),
     (
+        "Tela dividida",
+        "Ctrl+Shift+D divide na vertical (lado a lado) e Ctrl+Shift+H na horizontal (empilhado), \
+         abrindo o perfil selecionado no painel. As partes se dividem por igual: três empilhadas \
+         ficam com um terço cada. Ctrl+Shift+Q divide em 4. Clique numa parte ou use Ctrl+Shift+setas para \
+         trocar o foco, e arraste os divisores para mudar o tamanho. Ctrl+Shift+W fecha só a \
+         parte em foco; o X da aba fecha todas. O layout volta quando você reabre o app. Dois \
+         cliques numa aba (ou botão direito > Renomear) dão um nome a ela, como o projeto \
+         daquele conjunto de terminais.",
+    ),
+    (
         "Transferências",
-        "A gaveta de baixo (Exibir > Transferências) junta o que vai ser enviado entre este PC e \
-         as VPS, ou entre duas VPS. Arraste arquivos do Explorer para a janela ou clique em Nova. \
-         Os Claudes abertos pelo app também podem deixar pedidos ali, mas nunca enviam nada: você \
-         confere origem, destino e a prévia, e só então clica em Enviar.",
+        "A aba ⇅ Transferências guarda uma lista de transferências: cada uma tem nome, \
+         arquivos, um ou mais destinos e o histórico de envios, e pode ser enviada de novo \
+         quando quiser. Crie em + Nova; renomeie com dois cliques no nome; duplique ou exclua \
+         pelos botões ou pelo botão direito na lista. Para escolher arquivos e pastas, use o \
+         navegador de dois painéis (estilo WinSCP), arraste do Explorer, ou rode num terminal \
+         bdesk arquivo (vai para \"Do terminal\") ou bdesk --para \"Nome\" arquivo. Os \
+         pedidos dos Claudes aparecem em \"esperando você\"; nada sai sem Confirmar envio.",
     ),
     (
         "Produção",
@@ -500,7 +513,8 @@ impl App {
                                         ui.checkbox(&mut editor.persistent, "Persistente (tmux)");
                                         ui.label(
                                             widgets::muted(
-                                                "Continua rodando no servidor se a conexão cair.",
+                                                "Continua rodando no servidor se a conexão cair \
+                                                 ou se você fechar o app.",
                                             )
                                             .small(),
                                         );
@@ -930,7 +944,7 @@ impl App {
         let (title, hint, ok_label) = match &prompt.kind {
             PromptKind::NewGroup { profile } => (
                 format!("Novo grupo para \"{profile}\""),
-                "ex.: GeniAI",
+                "ex.: Cliente A",
                 "Criar grupo",
             ),
             PromptKind::RenameGroup { old } => {
@@ -1119,6 +1133,13 @@ fn shortcuts_page(ui: &mut egui::Ui, help: &mut Help, keymap: &mut Keymap) {
     widgets::section_label(ui, "DO APP");
     ui.label(
         widgets::muted("Clique num atalho para trocar. Ficam guardados no settings.toml.").small(),
+    );
+    ui.label(
+        widgets::muted(
+            "Se um atalho abrir outra coisa, algum programa (o software da AMD ou da NVIDIA, um \
+             gravador de tela) pegou a tecla antes: troque o atalho aqui.",
+        )
+        .small(),
     );
     ui.add_space(6.0);
     egui::Grid::new("atalhos-app")

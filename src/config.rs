@@ -10,8 +10,6 @@ use serde::{Deserialize, Serialize};
 
 /// Nome técnico do app (pastas, executável). O nome visível é "B_Attomic Desk".
 pub const APP_ID: &str = "battomic-desk";
-/// Nome da pasta de dados antes da troca de nome do projeto.
-const OLD_APP_ID: &str = "vps-deck";
 
 fn data_root() -> PathBuf {
     if let Some(dir) = std::env::var_os("APPDATA") {
@@ -29,14 +27,6 @@ pub fn app_dir() -> PathBuf {
     data_root().join(APP_ID)
 }
 
-/// Leva a pasta de dados do nome antigo (`vps-deck`) para o novo, uma vez só.
-pub fn migrate_old_dir() {
-    let (old, new) = (data_root().join(OLD_APP_ID), app_dir());
-    if old.is_dir() && !new.exists() {
-        let _ = std::fs::rename(&old, &new);
-    }
-}
-
 pub fn profiles_path() -> PathBuf {
     app_dir().join("profiles.toml")
 }
@@ -47,6 +37,10 @@ fn state_path() -> PathBuf {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -73,9 +67,10 @@ pub struct Profile {
     /// Fora da lista do painel (continua no arquivo e aparece em "Mostrar perfis ocultos").
     #[serde(skip_serializing_if = "is_false")]
     pub hidden: bool,
-    /// Sessão tmux que sobrevive a quedas de conexão. Perfis do Claude sempre são persistentes.
-    #[serde(skip_serializing_if = "is_false")]
-    pub persistent: bool,
+    /// Sessão tmux que sobrevive a quedas de conexão e ao fechar o app. Vazio = sim (só
+    /// `persistent = false` desliga). Perfis do Claude sempre são persistentes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persistent: Option<bool>,
     /// Se presente, o perfil abre o Claude Code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude: Option<ClaudeOpts>,
@@ -83,7 +78,7 @@ pub struct Profile {
 
 impl Profile {
     pub fn is_persistent(&self) -> bool {
-        !self.local && (self.persistent || self.claude.is_some())
+        !self.local && (self.persistent != Some(false) || self.claude.is_some())
     }
 
     /// Perfil de servidor com valores iniciais: produção em vermelho e pedindo confirmação.
@@ -300,7 +295,7 @@ fn parse(text: &str) -> Result<Vec<Profile>, String> {
                     p.name
                 ));
             }
-            if p.claude.is_some() || p.persistent {
+            if p.claude.is_some() || p.persistent.is_some() {
                 return Err(format!(
                     "o perfil \"{}\" é local: ele abre só o PowerShell, sem `claude` nem \
                      `persistent`",
@@ -474,8 +469,15 @@ pub struct SavedState {
     pub hide_sidebar: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub show_hidden: bool,
-    #[serde(skip_serializing_if = "is_false")]
-    pub show_transfers: bool,
+    /// Aba ativa (cada aba pode ter vários terminais).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub active_view: usize,
+    /// Divisão de cada aba, com os terminais pelo índice em `tab` (ex.: `h(0.500,0,1)`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layouts: Vec<String>,
+    /// Nome dado a cada aba, na mesma ordem de `layouts` (vazio = automático).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tab_names: Vec<String>,
     /// Grupos recolhidos no painel.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub collapsed: Vec<String>,
@@ -487,6 +489,10 @@ pub struct SavedState {
 #[serde(default)]
 pub struct SavedTab {
     pub profile: String,
+    /// Arquivo com o texto da tela, para terminais que não sobrevivem ao fechar o app
+    /// (o local e os shells marcados como não persistentes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<String>,
     /// Nome da sessão tmux, para perfis persistentes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -560,7 +566,7 @@ mod tests {
         let profiles = parse(text).expect("exemplo válido");
         assert_eq!(profiles.len(), 4);
         assert!(profiles[0].local && profiles[0].host.is_empty());
-        assert!(profiles[1].claude.is_none() && !profiles[1].is_persistent());
+        assert!(profiles[1].claude.is_none() && profiles[1].is_persistent());
         let claude = profiles[2].claude.as_ref().expect("perfil do Claude");
         assert_eq!(claude.skills, ["security-audit"]);
         assert!(profiles[3].is_persistent());
@@ -571,8 +577,8 @@ mod tests {
     fn perfil_local_e_grupos() {
         // Sem perfil local no arquivo: entra um no topo, sem trocar o nome de ninguém.
         let mut profiles =
-            parse("[[profile]]\nname='Local'\nhost='x'\ngroup=' GeniAI '\n").unwrap();
-        assert_eq!(profiles[0].group.as_deref(), Some("GeniAI"));
+            parse("[[profile]]\nname='Local'\nhost='x'\ngroup=' Cliente A '\n").unwrap();
+        assert_eq!(profiles[0].group.as_deref(), Some("Cliente A"));
         ensure_local(&mut profiles);
         assert!(profiles[0].local && profiles[0].name == "Este PC");
         assert!(!profiles[0].is_persistent());

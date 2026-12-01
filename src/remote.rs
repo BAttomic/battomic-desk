@@ -64,7 +64,7 @@ pub fn slug(s: &str) -> String {
     }
 }
 
-fn base64(data: &[u8]) -> String {
+pub(crate) fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
@@ -142,8 +142,21 @@ pub fn wrap(script: &str) -> String {
 const PRELUDE: &str = "unset IFS; set +f\n";
 
 /// Shell simples: entra na pasta do perfil e abre um shell de login.
+/// Instala (ou atualiza) o comando `bdesk` em `~/.local/bin`, sem barulho.
+fn install_bdesk() -> String {
+    format!(
+        "b=\"$HOME/.local/bin/bdesk\"; mkdir -p \"$HOME/.local/bin\" 2>/dev/null\n\
+         cat > \"$b.tmp\" 2>/dev/null <<'BDESKEOF'\n{}BDESKEOF\n\
+         if cmp -s \"$b.tmp\" \"$b\" 2>/dev/null; then rm -f \"$b.tmp\"; \
+         else mv -f \"$b.tmp\" \"$b\" 2>/dev/null && chmod +x \"$b\"; fi\n\
+         case \":$PATH:\" in *\":$HOME/.local/bin:\"*) ;; *) export PATH=\"$HOME/.local/bin:$PATH\";; esac\n",
+        transfer::BDESK_SH
+    )
+}
+
 pub fn shell_script(cwd: Option<&str>) -> String {
     let mut s = String::from(PRELUDE);
+    s.push_str(&install_bdesk());
     s.push_str("export COLORTERM=truecolor\n");
     if let Some(cwd) = cwd.filter(|c| !c.trim().is_empty()) {
         let q = quote(cwd);
@@ -163,7 +176,7 @@ set -g prefix None
 set -g prefix2 None
 set -g mouse on
 set -g set-clipboard on
-set -g escape-time 10
+set -g escape-time 50
 set -g history-limit 50000
 set -g focus-events on
 set -g set-titles on
@@ -175,6 +188,7 @@ set-environment -g COLORTERM truecolor
 /// Abre (ou reconecta) uma sessão tmux nomeada. `command` só vale quando a sessão é criada.
 pub fn tmux_script(session: &str, cwd: Option<&str>, command: Option<&str>) -> String {
     let mut s = String::from(PRELUDE);
+    s.push_str(&install_bdesk());
     s.push_str(
         "if ! command -v tmux >/dev/null 2>&1; then \
          echo '[B_Attomic Desk] o tmux não está instalado neste servidor.'; exit 127; fi\n",
@@ -187,6 +201,13 @@ pub fn tmux_script(session: &str, cwd: Option<&str>, command: Option<&str>) -> S
     s.push_str(&format!(
         "tmux -L {TMUX_SOCKET} source-file \"$c\" >/dev/null 2>&1\n"
     ));
+    // Respostas automáticas do terminal (ex.: a do console do Windows à pergunta "que terminal
+    // é você?") que chegaram antes do tmux viram lixo no shell (`61;6;7…c: command not
+    // found`). Descarta o que estiver pendente na entrada antes de abrir o tmux.
+    s.push_str(
+        "if [ -t 0 ]; then o=$(stty -g 2>/dev/null); stty -icanon -echo min 0 time 2 2>/dev/null; \
+         cat >/dev/null 2>&1; [ -n \"$o\" ] && stty \"$o\" 2>/dev/null; fi\n",
+    );
     let mut cmd = format!(
         "exec tmux -L {TMUX_SOCKET} -f \"$c\" new-session -A -s {}",
         quote(session)
@@ -542,6 +563,25 @@ pub fn preview(host: &str, path: &str, image: bool) -> Result<transfer::Preview,
     parse_preview(&out).ok_or_else(|| "resposta inesperada do servidor".into())
 }
 
+/// Script que lista uma pasta do servidor: `@cwd <pasta>` e uma linha por item
+/// (`tipo<TAB>tamanho<TAB>data<TAB>nome`). Vazio = a pasta do usuário.
+fn list_script(path: &str) -> String {
+    format!(
+        "{PRELUDE}{var}\
+         cd \"$p\" 2>/dev/null || {{ echo \"não foi possível abrir $p\" >&2; exit 1; }}\n\
+         printf '@cwd %s\\n' \"$(pwd)\"\n\
+         find . -mindepth 1 -maxdepth 1 -printf '%y\\t%s\\t%TY-%Tm-%Td %TH:%TM\\t%f\\n' 2>/dev/null | head -n 5000\n\
+         echo @end\n",
+        var = path_var("p", path),
+    )
+}
+
+/// Itens de uma pasta do servidor.
+pub fn list_dir(host: &str, path: &str) -> Result<(String, Vec<transfer::Entry>), String> {
+    let out = run(background(host, &list_script(path)), None)?;
+    transfer::parse_listing(&out).ok_or_else(|| "resposta inesperada do servidor".into())
+}
+
 /// Caminho que já existe no destino (no servidor) e seria substituído, se houver.
 pub fn target_exists(host: &str, dest: &str, name: &str) -> Result<Option<String>, String> {
     let script = format!(
@@ -559,17 +599,30 @@ pub fn target_exists(host: &str, dest: &str, name: &str) -> Result<Option<String
         .map(str::to_owned))
 }
 
+/// Como um pedido da fila foi resolvido.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    Sent,
+    Rejected,
+    /// Entrou numa transferência salva (o envio fica para quando o usuário confirmar).
+    Queued,
+}
+
 /// Marca um pedido de transferência como resolvido: o `.req` vira `.done` com o status.
-pub fn finish_request(host: &str, request: &str, sent: bool) -> Result<(), String> {
-    let script = finish_script(request, sent)?;
+pub fn finish_request(host: &str, request: &str, how: Finish) -> Result<(), String> {
+    let script = finish_script(request, how)?;
     run(background(host, &script), None).map(|_| ())
 }
 
-fn finish_script(request: &str, sent: bool) -> Result<String, String> {
+fn finish_script(request: &str, how: Finish) -> Result<String, String> {
     if !transfer::safe_request_name(request) {
         return Err("nome de pedido inválido".into());
     }
-    let status = if sent { "enviado" } else { "recusado" };
+    let status = match how {
+        Finish::Sent => "enviado",
+        Finish::Rejected => "recusado",
+        Finish::Queued => "na-fila",
+    };
     Ok(format!(
         "{PRELUDE}f=\"$HOME/{}/{request}\"\n\
          if [ -f \"$f\" ]; then\n\
@@ -778,6 +831,11 @@ mod tests {
         assert_eq!(dir.kind, transfer::Kind::Dir);
         assert_eq!(dir.total_entries, 3);
         assert_eq!(dir.entries, ["a.txt", "sub/", "sub/b.txt"]);
+        let (cwd, listed) = transfer::parse_listing(&run_sh(&list_script("~/pasta"))).unwrap();
+        assert!(cwd.ends_with("/pasta"), "{cwd}");
+        let names: Vec<&str> = listed.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["sub", "a.txt"]);
+        assert!(listed[0].dir && listed[1].size == 5);
         let none = parse_preview(&run_sh(&preview_script("~/nada", false))).unwrap();
         assert_eq!(none.kind, transfer::Kind::Missing);
 
@@ -800,11 +858,11 @@ mod tests {
             [("1-a.req".to_owned(), "source = '/x'\n".to_owned())]
         );
 
-        run_sh(&finish_script("1-a.req", false).unwrap());
+        run_sh(&finish_script("1-a.req", Finish::Rejected).unwrap());
         assert!(!outbox.join("1-a.req").exists());
         let done = std::fs::read_to_string(outbox.join("1-a.done")).unwrap();
         assert!(done.starts_with("source = '/x'") && done.contains("status = \"recusado\""));
-        assert!(finish_script("../x.req", true).is_err());
+        assert!(finish_script("../x.req", Finish::Sent).is_err());
 
         let _ = std::fs::remove_dir_all(&home);
     }

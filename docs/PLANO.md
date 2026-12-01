@@ -1,7 +1,5 @@
 # Plano do B_Attomic Desk
 
-> O projeto se chamava vps-deck até a Fase 6.
-
 App desktop nativo em Rust: uma janela com **painel lateral** (perfis, sessões, skills) e **terminais em abas** para acessar VPS por SSH. Opcionalmente abre o Claude Code em sessões que sobrevivem a quedas de conexão.
 
 ## Decisões
@@ -77,7 +75,7 @@ App desktop nativo em Rust: uma janela com **painel lateral** (perfis, sessões,
 - Acabamento visual e ícone desenhado em código
 
 ### Fase 6: identidade, organização e transferências 🧪 implementada
-- Novo nome: **B_Attomic Desk** (executável `battomic-desk.exe`, pasta `%APPDATA%\battomic-desk`, com migração da pasta antiga)
+- Novo nome: **B_Attomic Desk** (executável `battomic-desk.exe`, pasta `%APPDATA%\battomic-desk`)
 - Identidade visual do site: fundo `#181818`/`#1f1f1f`, destaque `#f7f4be`, Inter e Geist Mono embutidas, barrinha de destaque no item ativo, o átomo B_Attomic como ícone (rasterizado em código) e animado no Sobre e na tela vazia
 - Barra de menus (Arquivo, Abas, Exibir, Ajuda) com atalhos à direita; Ajuda com atalhos, guia e Sobre
 - Atalhos configuráveis (`settings.toml`), com captura de tecla e recusa de combinações que atrapalham o terminal (Ctrl+letra, Alt/AltGr, Ctrl+Shift+C/V)
