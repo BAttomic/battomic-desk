@@ -330,7 +330,7 @@ pub struct View {
     pub focus: u64,
     /// A aba de transferências (não tem terminais).
     pub transfers: bool,
-    /// Nome dado pelo usuário (ex.: "MedColab"). Sem nome, a aba mostra o terminal em foco.
+    /// Nome dado pelo usuário (ex.: "Loja Online"). Sem nome, a aba mostra o terminal em foco.
     pub name: Option<String>,
 }
 
