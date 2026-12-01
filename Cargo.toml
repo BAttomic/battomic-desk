@@ -1,0 +1,18 @@
+[package]
+name = "battomic-desk"
+version = "0.1.0"
+edition = "2024"
+description = "App desktop nativo para abrir terminais SSH pré-configurados nas suas VPS, com sessões do Claude Code persistentes e skills por sessão."
+repository = "https://github.com/BAttomic/battomic-desk"
+readme = "README.md"
+publish = false
+
+[dependencies]
+alacritty_terminal = "0.26"
+arboard = { version = "3", default-features = false }
+eframe = "0.37"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+serde = { version = "1.0.229", features = ["derive"] }
+tar = { version = "0.4.46", default-features = false }
+toml = "1.2.3"
+toml_edit = "0.25.21"

@@ -1,0 +1,51 @@
+# Exemplo de perfis do B_Attomic Desk (dados fictícios).
+# O arquivo real fica em %APPDATA%\battomic-desk\profiles.toml e pode ser editado
+# por aqui ou pela tela do app: um reflete o outro.
+#
+# `host` é um alias do seu ~/.ssh/config: usuário, IP, porta e chave vêm de lá.
+# `group` junta perfis numa seção do painel (por exemplo, as VPS de um cliente).
+
+# Terminal deste computador (PowerShell). Fica sempre no topo do painel.
+[[profile]]
+name  = "Local"
+local = true
+cwd   = 'C:\Projetos'
+
+# Shell simples no servidor de produção, já na pasta da aplicação.
+[[profile]]
+name    = "Prod · shell"
+host    = "prod-app"
+group   = "Cliente A"
+cwd     = "/srv/app"
+color   = "#d64545"
+confirm = true          # pede confirmação antes de abrir
+
+# Claude na produção: modo plano (só lê e propõe), instruções fixas e skill de segurança.
+[[profile]]
+name       = "Prod · Claude"
+host       = "prod-app"
+group      = "Cliente A"
+cwd        = "/"
+color      = "#d64545"
+confirm    = true
+persistent = true       # sessão tmux: sobrevive a queda de conexão
+
+[profile.claude]
+permission   = "plan"
+model        = "opus"
+effort       = "high"
+instructions = "Isto é PRODUÇÃO. Nunca reinicie serviços nem altere arquivos sem perguntar."
+skills       = ["security-audit"]   # skills locais enviadas só para esta sessão
+block_skills = []                   # skills do servidor desligadas nesta sessão
+
+# Claude no servidor de testes, mais solto.
+[[profile]]
+name       = "Staging · Claude"
+host       = "staging"
+cwd        = "/srv/app"
+color      = "#3b82f6"
+persistent = true
+
+[profile.claude]
+permission = "manual"
+model      = "sonnet"

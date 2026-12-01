@@ -1,0 +1,7 @@
+/target
+
+# Perfis e configurações reais nunca entram no repositório
+profiles.toml
+*.local.toml
+.env
+.env.*
