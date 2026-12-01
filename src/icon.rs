@@ -213,6 +213,21 @@ pub fn app_icon() -> IconData {
     }
 }
 
+/// O logo em PNG (`size`×`size`), para o README e afins.
+pub fn png(size: u32) -> Result<Vec<u8>, String> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut out,
+        &render(size as usize),
+        size,
+        size,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
 /// O ícone em RGBA, `size`×`size`.
 fn render(size: usize) -> Vec<u8> {
     const SS: usize = 3;

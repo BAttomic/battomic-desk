@@ -541,12 +541,23 @@ pub const BDESK_PS1: &str = r#"function bdesk {
 }
 "#;
 
-/// Argumentos do PowerShell que carregam o `bdesk` e deixam o terminal aberto.
-pub fn powershell_args() -> Vec<String> {
-    let utf16: Vec<u8> = BDESK_PS1
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
+/// Argumentos do PowerShell que carregam o `bdesk` e deixam o terminal aberto. Com
+/// `history`, o PowerShell mostra (e apaga) esse arquivo com o texto da sessão anterior: o
+/// próprio PowerShell imprime, porque ele limpa a tela ao abrir.
+pub fn powershell_args(history: Option<&Path>) -> Vec<String> {
+    let mut script = BDESK_PS1.to_owned();
+    if let Some(path) = history {
+        let p = path.display().to_string().replace('\'', "''");
+        script.push_str(&format!(
+            "if (Test-Path -LiteralPath '{p}') {{\n\
+             Get-Content -LiteralPath '{p}' -Raw -Encoding UTF8 | Write-Host -NoNewline\n\
+             Write-Host ''\n\
+             Write-Host '── sessão anterior, salva quando o app fechou ──' -ForegroundColor DarkGray\n\
+             Remove-Item -LiteralPath '{p}' -ErrorAction SilentlyContinue\n\
+             }}\n"
+        ));
+    }
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     vec![
         "-NoLogo".into(),
         "-NoExit".into(),
@@ -957,6 +968,29 @@ bdesk --para 'Logs do mês' '{}'
             "{text}"
         );
         let _ = std::fs::remove_dir_all(&appdata);
+    }
+
+    #[test]
+    fn powershell_mostra_a_sessao_anterior() {
+        let file =
+            std::env::temp_dir().join(format!("battomic-desk-hist-{}.txt", std::process::id()));
+        std::fs::write(&file, "PS C:\\x> git pull\nAlready up to date.\n").unwrap();
+        let mut args = powershell_args(Some(&file));
+        args.retain(|a| a != "-NoExit");
+        args.insert(0, "-NoProfile".into());
+        let Ok(out) = std::process::Command::new("powershell.exe")
+            .args(&args)
+            .output()
+        else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("Already up to date."), "{text}");
+        assert!(
+            text.contains("sessão anterior") || text.contains("sess"),
+            "{text}"
+        );
+        assert!(!file.exists(), "o arquivo deveria ser apagado");
     }
 
     #[test]

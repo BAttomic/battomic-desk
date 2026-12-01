@@ -450,6 +450,11 @@ impl App {
                     None => dialogs::Editor::blank(false, None),
                 })
             }
+            Ok(v) if v.starts_with("editor:") => {
+                if let Some(p) = self.store.get(&v["editor:".len()..]).cloned() {
+                    self.editor = Some(dialogs::Editor::new(p));
+                }
+            }
             Ok("confirmar") => {
                 if let Some(p) = selected {
                     self.dialog = Some(Dialog::ConfirmOpen {
@@ -728,18 +733,24 @@ impl App {
     /// Terminais restaurados da aba à vista conectam um de cada vez (um pedido de
     /// confirmação por vez).
     fn autoconnect_visible(&mut self) {
-        if self.modal_open() {
-            return;
-        }
+        let modal = self.modal_open();
         let Some(view) = self.views.get(self.active_view) else {
             return;
+        };
+        // Com um diálogo aberto, só os terminais locais (que nunca pedem confirmação).
+        let quiet = |i: usize| {
+            !modal
+                || self
+                    .store
+                    .get(&self.tabs[i].profile)
+                    .is_some_and(|p| p.local && !p.confirm)
         };
         let next = view
             .root
             .leaves()
             .into_iter()
             .filter_map(|id| self.tab_index(id))
-            .find(|&i| self.tabs[i].autoconnect);
+            .find(|&i| self.tabs[i].autoconnect && quiet(i));
         if let Some(idx) = next {
             self.connect(idx);
         }
@@ -924,9 +935,15 @@ impl App {
         let ctx = self.ctx.clone();
         let tab = &mut self.tabs[idx];
         let launch = if profile.local {
+            // O texto da sessão anterior vai num arquivo que o próprio PowerShell mostra.
+            let history = tab.history.take().and_then(|text| {
+                let path =
+                    std::env::temp_dir().join(format!("battomic-desk-sessao-{}.txt", tab.id));
+                std::fs::write(&path, text).ok().map(|()| path)
+            });
             local_cwd(profile).map(|cwd| Launch {
                 cwd,
-                args: crate::transfer::powershell_args(),
+                args: crate::transfer::powershell_args(history.as_deref()),
                 ..Launch::powershell()
             })
         } else {

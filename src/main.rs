@@ -27,6 +27,17 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    // `--write-logo <arquivo.png>`: grava o logo em PNG (256 px) e sai.
+    if args.get(1).map(String::as_str) == Some("--write-logo") {
+        let path = args.get(2).map_or("logo.png", String::as_str);
+        if let Err(e) =
+            icon::png(256).and_then(|png| std::fs::write(path, png).map_err(|e| e.to_string()))
+        {
+            eprintln!("não foi possível gravar {path}: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("B_Attomic Desk")
